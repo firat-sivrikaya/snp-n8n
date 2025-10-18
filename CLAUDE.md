@@ -314,6 +314,83 @@ For Workflow 1 (Genotype Manager), consider:
 - Error handling for malformed data
 - Metadata extraction from file headers
 
+### Workflow 3: Ensembl Enrichment Pipeline
+
+**File**: `workflows/enrichment-ensembl.json`
+
+**Status**: ✅ Implemented
+
+**Trigger**: Manual (Execute Workflow button in n8n UI)
+
+**Purpose**: Enrich existing MongoDB documents with Ensembl variant data as a second data source alongside SNPedia
+
+**Data Source**: Ensembl REST API (https://rest.ensembl.org)
+
+**Nodes Flow** (11 nodes):
+1. **Manual Trigger** - User initiates workflow from n8n UI
+2. **MongoDB: Read Documents** - Fetch documents WITHOUT `sources.ensembl` field
+3. **Check if Empty** - Validate if documents found, exit gracefully if none
+4. **Split Out Documents** - Process each document individually
+5. **Preserve Document Data** - Extract RSID and document ID before API call
+6. **Fetch Ensembl Data** - Query Ensembl REST API for variant information
+7. **Parse Ensembl Response** - Extract alleles, clinical significance, consequences
+8. **Structure for MongoDB** - Create Ensembl source object with version tracking
+9. **MongoDB: Update Document** - Update `sources.ensembl` using `$set` operator
+10. **Aggregate Results** - Collect processing statistics
+11. **Create Summary** - Generate execution report
+
+**Key Features**:
+- **Selective Processing**: Only processes documents missing Ensembl data
+- **Preserves Existing Sources**: Uses `$set` to add Ensembl without affecting SNPedia
+- **Version Tracking**: Ensembl source has version counter for updates
+- **Data Completeness Flags**: Marks `data_complete: false` on API failures
+- **Error Resilience**: Continues processing on individual failures
+- **Idempotent**: Safe to run multiple times
+
+**Data Structure**:
+```javascript
+{
+  "ensembl": {
+    "version": 1,
+    "last_updated": "2025-10-18T21:00:00.000Z",
+    "data_complete": true,
+    "url": "https://rest.ensembl.org/variation/human/rs7412",
+    "alleles": {
+      "reference": "C",
+      "alternate": "T",
+      "ancestral": "C"
+    },
+    "clinical_significance": ["pathogenic", "risk factor"],
+    "most_severe_consequence": "missense_variant",
+    "location": {
+      "chromosome": "19",
+      "position": 45411941,
+      "assembly": "GRCh38"
+    },
+    "frequencies": {
+      "MAF": 0.08,
+      "minor_allele": "T"
+    },
+    "summary_text": "Missense variant with pathogenic clinical significance",
+    "references": []
+  }
+}
+```
+
+**API Endpoint Used**:
+- Main endpoint: `https://rest.ensembl.org/variation/human/{rsid}?content-type=application/json`
+- Rate limit: 15 requests per second (automatically respected)
+- Authentication: None required (free public API)
+
+**Testing**: Execute workflow manually from n8n UI, check MongoDB for updated documents
+
+**Documentation**: See `docs/ensembl-integration.md` for detailed Ensembl API documentation
+
+**Comparison with SNPedia**:
+- **SNPedia**: Genotype-specific meanings (AA, AG, GG interpretations)
+- **Ensembl**: Variant-level annotations (clinical significance, consequences, frequencies)
+- **Complementary**: SNPedia for personal genomics context, Ensembl for clinical/research data
+
 ---
 
 ## File Format Standards
@@ -394,19 +471,24 @@ rs1234567,BRCA1,Breast cancer risk,GA,Slightly increased risk,Moderately elevate
 ```
 snp-n8n/
 ├── .git/
-├── .serena/                 # Serena MCP configuration
+├── .serena/                      # Serena MCP configuration
 ├── workflows/
-│   ├── genotype-manager.json
-│   └── snp-analyzer.json
+│   ├── genotype-manager.json     # Workflow 1: SNPedia data collection
+│   ├── enrichment-ensembl.json   # Workflow 3: Ensembl enrichment
+│   └── snp-analyzer.json         # Workflow 2: User SNP analysis (planned)
 ├── docker/
-│   └── docker-compose.yml   # MongoDB setup
+│   └── docker-compose.yml        # MongoDB setup
 ├── docs/
-│   ├── api-references.md
+│   ├── snpedia-integration.md    # SNPedia API documentation
+│   ├── ensembl-integration.md    # Ensembl API documentation
+│   ├── cancer-snps-import.md     # Cancer SNPs import guide
 │   └── workflow-diagrams/
 ├── scripts/
-│   └── sample-data/         # Test SNP files
-├── CLAUDE.md                # This file - business rules & architecture
-└── README.md                # Setup and usage instructions
+│   ├── test-genotype-manager.sh  # Test SNPedia workflow
+│   ├── import-cancer-snps.sh     # Import 152 cancer-related SNPs
+│   └── sample-data/              # Test SNP files
+├── CLAUDE.md                     # This file - business rules & architecture
+└── README.md                     # Setup and usage instructions
 ```
 
 ---
@@ -734,6 +816,22 @@ curl -X POST http://localhost:5678/webhook-test/your-path \
 ---
 
 ## Changelog
+
+### 2025-10-18 - Workflow 3 Implementation (Ensembl Enrichment)
+- ✅ Implemented Ensembl Enrichment Pipeline workflow (11 nodes)
+- ✅ Ensembl REST API integration for variant annotations
+- ✅ Multi-source data architecture with SNPedia + Ensembl
+- ✅ Selective processing (only documents without Ensembl data)
+- ✅ Clinical significance and consequence annotations
+- ✅ Allele information (reference, alternate, ancestral)
+- ✅ Population frequency data (MAF, minor allele)
+- ✅ Genomic location with GRCh38 coordinates
+- ✅ Preserves existing sources using MongoDB `$set` operator
+- ✅ Version tracking per data source
+- ✅ Data completeness flags for error handling
+- ✅ Created Ensembl integration documentation (`docs/ensembl-integration.md`)
+- ✅ Manual trigger workflow (no webhook required)
+- ✅ Idempotent design (safe to run multiple times)
 
 ### 2025-10-18 - Workflow 1 Implementation (SNPedia Integration)
 - ✅ Implemented Genotype of Interest Manager workflow (15 nodes)

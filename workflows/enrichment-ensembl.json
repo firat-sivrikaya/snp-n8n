@@ -1,0 +1,241 @@
+{
+  "name": "Ensembl Enrichment Pipeline",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "collection": "genotypes_of_interest",
+        "options": {},
+        "query": "={\"sources.ensembl\": { \"$exists\": false }}"
+      },
+      "id": "mongodb-read",
+      "name": "MongoDB: Read Documents",
+      "type": "n8n-nodes-base.mongoDb",
+      "typeVersion": 1.2,
+      "position": [
+        464,
+        304
+      ],
+      "credentials": {
+        "mongoDb": {
+          "id": "ckWWDlNlTMsz3Ivq",
+          "name": "MongoDB account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=https://rest.ensembl.org/variation/human/{{$json.rsid}}?phenotypes=1",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 200
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "fetch-ensembl",
+      "name": "Fetch Ensembl Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1072,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Ensembl API response and extract relevant data\nconst items = $input.all();\nconst output = [];\n\nfor (const item of items) {\n  const ensemblData = item.json; // Ensembl API response\n  const rsid = ensemblData.rsid; // Preserved from previous node\n  const docId = ensemblData.doc_id; // Preserved from previous node\n  \n  // Check if Ensembl API returned valid data\n  let dataComplete = false;\n  let alleles = { reference: null, alternate: null, ancestral: null };\n  let clinicalSignificance = [];\n  let mostSevereConsequence = null;\n  let location = { chromosome: null, position: null, assembly: null };\n  let frequencies = { MAF: null, minor_allele: null };\n  let summaryText = null;\n  \n  // Check if we have valid Ensembl data\n  if (ensemblData.name && ensemblData.mappings) {\n    dataComplete = true;\n    \n    // Extract allele information\n    if (ensemblData.mappings && ensemblData.mappings.length > 0) {\n      const mapping = ensemblData.mappings[0];\n      const alleleString = mapping.allele_string || '';\n      const alleleArray = alleleString.split('/');\n      \n      alleles.reference = alleleArray[0] || null;\n      alleles.alternate = alleleArray[1] || null;\n      alleles.ancestral = mapping.ancestral_allele || null;\n      \n      location.chromosome = mapping.seq_region_name || null;\n      location.position = mapping.start || null;\n      location.assembly = mapping.assembly_name || null;\n    }\n    \n    // Extract clinical significance\n    if (ensemblData.clinical_significance && Array.isArray(ensemblData.clinical_significance)) {\n      clinicalSignificance = ensemblData.clinical_significance;\n    }\n    \n    // Extract most severe consequence\n    mostSevereConsequence = ensemblData.most_severe_consequence || null;\n    \n    // Extract frequency data\n    frequencies.MAF = ensemblData.MAF || null;\n    frequencies.minor_allele = ensemblData.minor_allele || null;\n    \n    // Generate summary text\n    const consequenceText = mostSevereConsequence ? mostSevereConsequence.replace(/_/g, ' ') : 'variant';\n    const clinicalText = clinicalSignificance.length > 0 ? ` with ${clinicalSignificance[0]}` : '';\n    summaryText = `${consequenceText}${clinicalText}`;\n  }\n  \n  output.push({\n    json: {\n      _id: docId,\n      rsid: rsid,\n      ensemblData: {\n        dataComplete: dataComplete,\n        alleles: alleles,\n        clinicalSignificance: clinicalSignificance,\n        mostSevereConsequence: mostSevereConsequence,\n        location: location,\n        frequencies: frequencies,\n        summaryText: summaryText\n      }\n    }\n  });\n}\n\nreturn output;"
+      },
+      "id": "parse-ensembl",
+      "name": "Parse Ensembl Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1472,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Structure Ensembl data for MongoDB update\nconst items = $input.all();\nconst output = [];\n\nfor (const item of items) {\n  const rsid = item.json.rsid;\n  const ensemblData = item.json.ensemblData;\n  const now = new Date();\n  \n  // Create Ensembl source object\n  const ensemblSource = {\n    version: 1,\n    last_updated: now,\n    data_complete: ensemblData.dataComplete,\n    url: `https://rest.ensembl.org/variation/human/${rsid}`,\n    alleles: ensemblData.alleles,\n    clinical_significance: ensemblData.clinicalSignificance,\n    most_severe_consequence: ensemblData.mostSevereConsequence,\n    location: ensemblData.location,\n    frequencies: ensemblData.frequencies,\n    summary_text: ensemblData.summaryText,\n    references: []\n  };\n  \n  output.push({\n    json: {\n      _id: item.json._id,\n      rsid: rsid,\n      ensembl: ensemblSource,\n      updated_at: now\n    }\n  });\n}\n\nreturn output;"
+      },
+      "id": "structure-mongodb",
+      "name": "Structure for MongoDB",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "collection": "genotypes_of_interest",
+        "updateKey": "rsid",
+        "fields": "rsid",
+        "options": {}
+      },
+      "id": "mongodb-update",
+      "name": "MongoDB: Update Document",
+      "type": "n8n-nodes-base.mongoDb",
+      "typeVersion": 1.2,
+      "position": [
+        2144,
+        304
+      ],
+      "credentials": {
+        "mongoDb": {
+          "id": "ckWWDlNlTMsz3Ivq",
+          "name": "MongoDB account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "results",
+        "options": {}
+      },
+      "id": "aggregate-results",
+      "name": "Aggregate Results",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [
+        2368,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Create execution summary\nconst items = $input.all();\nconst results = items[0].json.results || [];\n\nconst summary = {\n  success: true,\n  total_processed: results.length,\n  complete: results.filter(r => r.ensembl?.data_complete).length,\n  incomplete: results.filter(r => !r.ensembl?.data_complete).length,\n  rsids_processed: results.map(r => r.rsid),\n  timestamp: new Date().toISOString(),\n  message: `Ensembl enrichment completed: ${results.length} documents processed`\n};\n\nreturn [{ json: summary }];"
+      },
+      "id": "create-summary",
+      "name": "Create Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2592,
+        304
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "MongoDB: Read Documents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MongoDB: Read Documents": {
+      "main": [
+        [
+          {
+            "node": "Fetch Ensembl Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Ensembl Data": {
+      "main": [
+        [
+          {
+            "node": "Parse Ensembl Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Ensembl Response": {
+      "main": [
+        [
+          {
+            "node": "Structure for MongoDB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structure for MongoDB": {
+      "main": [
+        [
+          {
+            "node": "MongoDB: Update Document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MongoDB: Update Document": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Results": {
+      "main": [
+        [
+          {
+            "node": "Create Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "f691ec7e-dd62-4073-97ca-73bf1196b0fc",
+  "meta": {
+    "instanceId": "ec7796f0908488d7d6e31c8c2f245697b011396d891e4ea39a8ad2ecd106e7d6"
+  },
+  "id": "GR2y3P3koTyxSEEo",
+  "tags": []
+}
