@@ -1,0 +1,378 @@
+{
+  "name": "Genotype of Interest Manager",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "genotype-manager",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        240,
+        304
+      ],
+      "webhookId": "genotype-manager"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate and clean RSID input\nconst items = $input.all();\nconst output = [];\n\nfor (const item of items) {\n  const body = item.json.body;\n  \n  // Check if rsids array exists\n  if (!body || !Array.isArray(body.rsids)) {\n    throw new Error('Invalid input: expecting { \"rsids\": [\"rs1234567\", ...] }');\n  }\n  \n  // Validate and filter RSIDs\n  const validRsids = body.rsids.filter(rsid => {\n    return typeof rsid === 'string' && /^rs\\d+$/i.test(rsid);\n  });\n  \n  if (validRsids.length === 0) {\n    throw new Error('No valid RSIDs found. RSIDs must match pattern: rs[numbers]');\n  }\n  \n  output.push({\n    json: {\n      rsids: validRsids,\n      totalCount: validRsids.length,\n      timestamp: new Date().toISOString()\n    }\n  });\n}\n\nreturn output;"
+      },
+      "id": "validate-input",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        464,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "rsids",
+        "options": {}
+      },
+      "id": "split-rsids",
+      "name": "Split Out RSIDs",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        688,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://bots.snpedia.com/api.php",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "action",
+              "value": "parse"
+            },
+            {
+              "name": "page",
+              "value": "={{ $json.rsids }}"
+            },
+            {
+              "name": "format",
+              "value": "json"
+            },
+            {
+              "name": "prop",
+              "value": "text|wikitext"
+            }
+          ]
+        },
+        "options": {
+          "redirect": {
+            "redirect": {}
+          },
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "fetch-main-page",
+      "name": "Fetch Main RS Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        912,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract genotype information from SNPedia page\nconst items = $input.all();\nconst output = [];\n\nfor (const item of items) {\n  // Extract RSID from the response title (e.g., \"Rs7412\" -> \"rs7412\")\n  const apiResponse = item.json;\n  let rsid = null;\n  \n  if (apiResponse.parse && apiResponse.parse.title) {\n    rsid = apiResponse.parse.title.toLowerCase();\n  }\n  \n  // Check if page exists\n  if (apiResponse.error || !apiResponse.parse || !rsid) {\n    output.push({\n      json: {\n        rsid: rsid || 'unknown',\n        dataComplete: false,\n        error: 'SNP not found in SNPedia',\n        genotypes: [],\n        chromosome: null,\n        position: null,\n        gene: null,\n        summaryText: null\n      }\n    });\n    continue;\n  }\n  \n  const htmlText = apiResponse.parse.text['*'];\n  const wikitext = apiResponse.parse.wikitext['*'];\n  \n  // Extract chromosome and position from wikitext\n  let chromosome = null;\n  let position = null;\n  let gene = null;\n  \n  const chrMatch = wikitext.match(/chromosome\\s*=\\s*([\\w\\d]+)/i);\n  if (chrMatch) chromosome = chrMatch[1];\n  \n  const posMatch = wikitext.match(/position\\s*=\\s*(\\d+)/i);\n  if (posMatch) position = parseInt(posMatch[1]);\n  \n  const geneMatch = wikitext.match(/gene\\s*=\\s*([\\w\\d]+)/i);\n  if (geneMatch) gene = geneMatch[1];\n  \n  // Extract genotype pages from href/title attributes\n  // Pattern matches: href=\"/index.php/Rs7412(C;C)\" or title=\"Rs7412(C;C)\"\n  // Use case-insensitive matching\n  const genotypePattern = new RegExp(`(?:href|title)=\"[^\"]*?${rsid}\\\\(([A-Z]);([A-Z])\\\\)\"`, 'gi');\n  const genotypeMatches = [...htmlText.matchAll(genotypePattern)];\n  \n  // Extract summary text (first paragraph)\n  const summaryMatch = htmlText.match(/<p>([^<]+)<\\/p>/);\n  const summaryText = summaryMatch ? summaryMatch[1].replace(/<[^>]+>/g, '').trim() : null;\n  const pageUrl = `https://www.snpedia.com/index.php/${rsid}`;\n  \n  const genotypes = [];\n  const seen = new Set();\n  \n  for (const match of genotypeMatches) {\n    const allele1 = match[1];\n    const allele2 = match[2];\n    const genotype = `${allele1}${allele2}`;\n    const genotypePage = `${rsid}(${allele1};${allele2})`;\n    \n    if (!seen.has(genotype)) {\n      seen.add(genotype);\n      // Include all parent metadata so it survives the split\n      genotypes.push({\n        genotype: genotype,\n        genotypePage: genotypePage,\n        rsid: rsid,\n        chromosome: chromosome,\n        position: position,\n        gene: gene,\n        summaryText: summaryText,\n        pageUrl: pageUrl\n      });\n    }\n  }\n  \n  output.push({\n    json: {\n      rsid: rsid,\n      chromosome: chromosome,\n      position: position,\n      gene: gene,\n      genotypes: genotypes,\n      summaryText: summaryText,\n      dataComplete: genotypes.length > 0,\n      pageUrl: pageUrl\n    }\n  });\n}\n\nreturn output;"
+      },
+      "id": "extract-genotypes",
+      "name": "Extract Genotype List",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "genotypes",
+        "options": {}
+      },
+      "id": "split-genotypes",
+      "name": "Split Out Genotypes",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1344,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fetch and parse genotype page data in one step\nconst items = $input.all();\nconst output = [];\n\nfor (const item of items) {\n  // After split, data is directly in item.json\n  const genotype = item.json.genotype;\n  const genotypePage = item.json.genotypePage;\n  const rsid = item.json.rsid;\n  const chromosome = item.json.chromosome;\n  const position = item.json.position;\n  const gene = item.json.gene;\n  const summaryText = item.json.summaryText;\n  const pageUrl = item.json.pageUrl;\n  \n  // Make HTTP request to SNPedia\n  const url = `https://bots.snpedia.com/api.php?action=parse&page=${encodeURIComponent(genotypePage)}&format=json&prop=text|wikitext`;\n  \n  let magnitude = null;\n  let repute = \"not set\";\n  let summary = null;\n  let pageExists = false;\n  \n  try {\n    const response = await fetch(url);\n    const apiResponse = await response.json();\n    \n    if (apiResponse.parse && apiResponse.parse.text && apiResponse.parse.wikitext) {\n      pageExists = true;\n      const wikitext = apiResponse.parse.wikitext['*'];\n      const htmlText = apiResponse.parse.text['*'];\n      \n      // Extract magnitude\n      const magMatch = wikitext.match(/magnitude\\s*=\\s*([+-]?\\d+\\.?\\d*)/i);\n      if (magMatch) {\n        magnitude = parseFloat(magMatch[1]);\n      }\n      \n      // Extract repute\n      const repMatch = wikitext.match(/repute\\s*=\\s*(good|bad)/i);\n      if (repMatch) {\n        repute = repMatch[1].toLowerCase();\n      }\n      \n      // Extract summary (first paragraph)\n      const summaryMatch = htmlText.match(/<p>([^<]+)<\\/p>/);\n      if (summaryMatch) {\n        summary = summaryMatch[1].replace(/<[^>]+>/g, '').trim();\n      }\n    }\n  } catch (error) {\n    console.error(`Failed to fetch ${genotypePage}:`, error.message);\n  }\n  \n  output.push({\n    json: {\n      rsid: rsid,\n      genotypeInfo: {\n        genotype: genotype,\n        magnitude: magnitude,\n        repute: repute,\n        summary: summary,\n        pageUrl: `https://www.snpedia.com/index.php/${genotypePage}`,\n        pageExists: pageExists\n      },\n      chromosome: chromosome,\n      position: position,\n      gene: gene,\n      summaryText: summaryText,\n      pageUrl: pageUrl\n    }\n  });\n}\n\nreturn output;"
+      },
+      "id": "fetch-genotype-page",
+      "name": "Fetch and Parse Genotype Pages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Aggregate genotypes by RSID while preserving parent metadata\nconst items = $input.all();\nconst grouped = {};\n\nfor (const item of items) {\n  const rsid = item.json.rsid;\n  \n  if (!grouped[rsid]) {\n    // First time seeing this RSID - store parent metadata\n    grouped[rsid] = {\n      rsid: rsid,\n      chromosome: item.json.chromosome,\n      position: item.json.position,\n      gene: item.json.gene,\n      summaryText: item.json.summaryText,\n      pageUrl: item.json.pageUrl,\n      genotypes: []\n    };\n  }\n  \n  // Add genotype info to array\n  grouped[rsid].genotypes.push(item.json.genotypeInfo);\n}\n\n// Convert grouped object to array\nconst output = [];\nfor (const rsid in grouped) {\n  output.push({\n    json: grouped[rsid]\n  });\n}\n\nreturn output;"
+      },
+      "id": "aggregate-genotypes",
+      "name": "Aggregate Genotypes per RSID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Structure data for MongoDB with version tracking\nconst items = $input.all();\nconst output = [];\n\nfor (const item of items) {\n  const rsid = item.json.rsid;\n  const genotypesArray = item.json.genotypes || [];\n  const now = new Date();\n  \n  // Check if we have complete data\n  const hasGenotypes = genotypesArray.length > 0;\n  const allGenotypesParsed = genotypesArray.every(g => g.pageExists);\n  const dataComplete = hasGenotypes && allGenotypesParsed;\n  \n  // Structure for MongoDB with proper upsert fields\n  const mongoDoc = {\n    // Fields for $set (always updated)\n    rsid: rsid,\n    chromosome: item.json.chromosome,\n    position: item.json.position,\n    gene: item.json.gene,\n    sources: {\n      snpedia: {\n        version: 1,\n        last_updated: now,\n        data_complete: dataComplete,\n        url: item.json.pageUrl,\n        genotypes: genotypesArray.map(g => ({\n          genotype: g.genotype,\n          magnitude: g.magnitude,\n          repute: g.repute,\n          summary: g.summary,\n          page_url: g.pageUrl\n        })),\n        summary_text: item.json.summaryText,\n        references: []\n      }\n    },\n    updated_at: now,\n    // created_at will be set via $setOnInsert in MongoDB node\n    created_at: now\n  };\n  \n  output.push({json: mongoDoc});\n}\n\nreturn output;"
+      },
+      "id": "structure-mongodb",
+      "name": "Structure for MongoDB",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2224,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "collection": "genotypes_of_interest",
+        "updateKey": "rsid",
+        "fields": "rsid,chromosome,position,gene,sources,updated_at,created_at",
+        "upsert": true,
+        "options": {}
+      },
+      "id": "mongodb-upsert",
+      "name": "MongoDB Upsert",
+      "type": "n8n-nodes-base.mongoDb",
+      "typeVersion": 1.2,
+      "position": [
+        2448,
+        304
+      ],
+      "notesInFlow": false,
+      "executeOnce": false,
+      "alwaysOutputData": false,
+      "credentials": {
+        "mongoDb": {
+          "id": "ckWWDlNlTMsz3Ivq",
+          "name": "MongoDB account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "results",
+        "options": {}
+      },
+      "id": "aggregate-results",
+      "name": "Aggregate Results",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [
+        2672,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Create summary response\nconst items = $input.all();\nconst results = items[0].json.results || [];\n\nconst summary = {\n  success: true,\n  total_processed: results.length,\n  complete: results.filter(r => r.sources?.snpedia?.data_complete).length,\n  incomplete: results.filter(r => !r.sources?.snpedia?.data_complete).length,\n  rsids_processed: results.map(r => r.rsid),\n  timestamp: new Date().toISOString()\n};\n\nreturn [{ json: summary }];"
+      },
+      "id": "create-summary",
+      "name": "Create Summary Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2880,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "respond-webhook",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        3104,
+        304
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Input": {
+      "main": [
+        [
+          {
+            "node": "Split Out RSIDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Out RSIDs": {
+      "main": [
+        [
+          {
+            "node": "Fetch Main RS Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Main RS Page": {
+      "main": [
+        [
+          {
+            "node": "Extract Genotype List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Genotype List": {
+      "main": [
+        [
+          {
+            "node": "Split Out Genotypes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Out Genotypes": {
+      "main": [
+        [
+          {
+            "node": "Fetch and Parse Genotype Pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch and Parse Genotype Pages": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Genotypes per RSID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Genotypes per RSID": {
+      "main": [
+        [
+          {
+            "node": "Structure for MongoDB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structure for MongoDB": {
+      "main": [
+        [
+          {
+            "node": "MongoDB Upsert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MongoDB Upsert": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Results": {
+      "main": [
+        [
+          {
+            "node": "Create Summary Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Summary Response": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "85381658-4978-42bc-9fde-73b0e6e797a6",
+  "meta": {
+    "instanceId": "ec7796f0908488d7d6e31c8c2f245697b011396d891e4ea39a8ad2ecd106e7d6"
+  },
+  "id": "08jCcbjI8hr34W9D",
+  "tags": []
+}
