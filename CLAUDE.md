@@ -346,6 +346,9 @@ For Workflow 1 (Genotype Manager), consider:
 - **Data Completeness Flags**: Marks `data_complete: false` on API failures
 - **Error Resilience**: Continues processing on individual failures
 - **Idempotent**: Safe to run multiple times
+- **Severity Classification**: Automatic phenotype association classification based on p-value and effect size
+- **Comprehensive Data Capture**: Extracts all available Ensembl fields (variant class, location, alleles, frequencies, phenotypes)
+- **Organized Phenotypes**: Groups associations by severity level for quick filtering
 
 **Data Structure**:
 ```javascript
@@ -355,27 +358,104 @@ For Workflow 1 (Genotype Manager), consider:
     "last_updated": "2025-10-18T21:00:00.000Z",
     "data_complete": true,
     "url": "https://rest.ensembl.org/variation/human/rs7412",
+
+    // Variant metadata
+    "variant_class": "SNP",
+    "most_severe_consequence": "missense_variant",
+    "ambiguity": "Y",
+    "synonyms": ["VCV000441265", "RCV000019454", ...],
+
+    // Genomic location
+    "location": {
+      "chromosome": "19",
+      "position": 44908822,
+      "start": 44908822,
+      "end": 44908822,
+      "strand": 1,
+      "assembly": "GRCh38",
+      "coord_system": "chromosome",
+      "location_string": "19:44908822-44908822"
+    },
+
+    // Allele information
     "alleles": {
       "reference": "C",
       "alternate": "T",
-      "ancestral": "C"
+      "ancestral": "C",
+      "allele_string": "C/T"
     },
-    "clinical_significance": ["pathogenic", "risk factor"],
-    "most_severe_consequence": "missense_variant",
-    "location": {
-      "chromosome": "19",
-      "position": 45411941,
-      "assembly": "GRCh38"
-    },
+
+    // Population frequencies
     "frequencies": {
       "MAF": 0.08,
       "minor_allele": "T"
     },
-    "summary_text": "Missense variant with pathogenic clinical significance",
+
+    // Clinical significance (null if not present)
+    "clinical_significance": ["pathogenic", "risk factor"] || null,
+
+    // Phenotype associations with severity classification
+    "phenotypes": {
+      // All phenotypes with severity data
+      "all": [
+        {
+          "trait": "Diastolic blood pressure",
+          "risk_allele": "G",
+          "beta_coefficient": 0.2164,              // Numeric value extracted
+          "beta_unit": "0.2164 unit increase",     // Original string
+          "pvalue": 7.00e-46,
+          "study": "PMID:38689001",
+          "genes": "AGT",
+          "source": "NHGRI-EBI GWAS catalog",
+          "ontology_accessions": ["EFO:0006336", "EFO:0006945"],
+
+          // Automatic severity classification
+          "severity": {
+            "level": 1,                            // 1-5 scale
+            "label": "Very high",
+            "confidence": "Extremely significant",
+            "effect_category": "Large",
+            "rationale": "p < 1e-20 AND |β| >= 0.2"
+          }
+        }
+        // ... more phenotypes
+      ],
+
+      // Phenotypes organized by severity level
+      "by_severity": {
+        "level_1": [...],  // Very high confidence
+        "level_2": [...],  // High confidence
+        "level_3": [...],  // Moderate confidence
+        "level_4": [...],  // Low confidence
+        "level_5": [...]   // Very low / uncertain
+      },
+
+      // Summary statistics
+      "summary": {
+        "total_count": 150,
+        "very_high_confidence": 12,    // Level 1
+        "high_confidence": 33,          // Level 2
+        "moderate_confidence": 60,      // Level 3
+        "low_confidence": 35,           // Level 4
+        "very_low_confidence": 10       // Level 5
+      }
+    },
+
+    "summary_text": "missense variant, 150 phenotype associations",
     "references": []
   }
 }
 ```
+
+**Severity Classification Logic**:
+
+| Level | Label | P-value | Effect Size (|β|) | Interpretation |
+|-------|-------|---------|-------------------|----------------|
+| **1** | Very high | p < 1e-20 | β ≥ 0.2 | Extremely significant, large effect |
+| **2** | High | 1e-20 < p ≤ 1e-10 | β ≥ 0.1 | Very significant, moderate to large effect |
+| **3** | Moderate | 1e-10 < p ≤ 1e-6 | β ≥ 0.05 | Significant, small to moderate effect |
+| **4** | Low | 1e-6 < p ≤ 1e-3 | β ≥ 0.02 | Possibly significant, small effect |
+| **5** | Very low | p > 1e-3 | β < 0.02 | Uncertain or very small effect |
 
 **API Endpoint Used**:
 - Main endpoint: `https://rest.ensembl.org/variation/human/{rsid}?content-type=application/json`
@@ -816,6 +896,25 @@ curl -X POST http://localhost:5678/webhook-test/your-path \
 ---
 
 ## Changelog
+
+### 2025-10-19 - Workflow 3 Enhancement (Severity Classification & Comprehensive Data)
+- ✅ **Phenotype Severity Classification**: Automatic classification of phenotype associations (Level 1-5) based on p-value and beta coefficient
+- ✅ **Comprehensive Data Extraction**: Extract all Ensembl variant metadata (variant_class, ambiguity, synonyms)
+- ✅ **Enhanced Genomic Location**: Full location details (chromosome, position, strand, assembly, coordinates)
+- ✅ **Complete Allele Information**: Reference, alternate, ancestral alleles plus allele_string
+- ✅ **Organized Phenotypes**: Group associations by severity level (`by_severity.level_1` through `level_5`)
+- ✅ **Summary Statistics**: Automatic calculation of phenotype counts per severity level
+- ✅ **Numeric Beta Extraction**: Parse numeric beta coefficient from string format
+- ✅ **Null Handling**: Store null for missing clinical_significance instead of empty array
+- ✅ **Enhanced Summary Text**: Include phenotype count in variant summary
+- ✅ **Updated Documentation**: CLAUDE.md updated with severity classification logic table
+
+**Severity Classification Thresholds**:
+- Level 1: p < 1e-20 AND |β| ≥ 0.2 (Very high confidence, large effect)
+- Level 2: p ≤ 1e-10 AND |β| ≥ 0.1 (High confidence, moderate to large effect)
+- Level 3: p ≤ 1e-6 AND |β| ≥ 0.05 (Moderate confidence, small to moderate effect)
+- Level 4: p ≤ 1e-3 AND |β| ≥ 0.02 (Low confidence, small effect)
+- Level 5: p > 1e-3 OR |β| < 0.02 (Very low/uncertain)
 
 ### 2025-10-18 - Workflow 3 Implementation (Ensembl Enrichment)
 - ✅ Implemented Ensembl Enrichment Pipeline workflow (11 nodes)
